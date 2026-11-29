@@ -6,7 +6,8 @@
 
 <p align="center">
   <strong>AI that speaks for your business.</strong><br/>
-  AI Voice Receptionist &amp; Appointment Booking Platform — Built Salon-First, Ready for Healthcare Expansion.
+  AI Voice Receptionist &amp; Appointment Booking Platform — Built Salon-First, Ready for Healthcare Expansion.<br/>
+  <a href="https://svario-voice.vercel.app/"><strong>Live Platform: https://svario-voice.vercel.app/</strong></a>
 </p>
 
 ---
