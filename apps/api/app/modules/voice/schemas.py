@@ -28,18 +28,37 @@ class VoiceAccessMode(str, Enum):
 
 
 class RealtimeVoicePreset(str, Enum):
-    """Supported OpenAI Realtime voice presets."""
+    """Supported Google Gemini prebuilt voice presets."""
 
-    ALLOY = "alloy"
-    ASH = "ash"
-    BALLAD = "ballad"
-    CORAL = "coral"
-    ECHO = "echo"
-    SAGE = "sage"
-    SHIMMER = "shimmer"
-    VERSE = "verse"
-    MARIN = "marin"
-    CEDAR = "cedar"
+    CHARON = "charon"
+    PUCK = "puck"
+    FENRIR = "fenrir"
+    ORUS = "orus"
+    KORE = "kore"
+    AOEDE = "aoede"
+    LEDA = "leda"
+    ZEPHYR = "zephyr"
+
+
+_LEGACY_OPENAI_VOICE_MAP = {
+    "alloy": "charon",
+    "echo": "charon",
+    "cedar": "charon",
+    "ash": "fenrir",
+    "verse": "orus",
+    "ballad": "puck",
+    "sage": "puck",
+    "shimmer": "aoede",
+    "coral": "kore",
+    "marin": "kore",
+}
+
+
+def _normalize_voice_override(value: object) -> object:
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        return _LEGACY_OPENAI_VOICE_MAP.get(cleaned, cleaned)
+    return value
 
 
 class VoiceSessionCreateRequest(BaseModel):
@@ -73,6 +92,11 @@ class VoiceSessionCreateRequest(BaseModel):
         default=None,
         description="Optional safe voice preset selection from allowed Realtime voices.",
     )
+
+    @field_validator("voice_override", mode="before")
+    @classmethod
+    def normalize_voice_override(cls, value: object) -> object:
+        return _normalize_voice_override(value)
 
     @field_validator("public_access_token")
     @classmethod
@@ -153,18 +177,55 @@ class VoiceSessionCapabilities(BaseModel):
 
 
 class VoiceSessionCreateResponse(BaseModel):
-    """Sanitized response from `POST /api/v1/voice/sessions` for WebRTC negotiation."""
+    """Sanitized response from `POST /api/v1/voice/sessions` for Gemini Live / voice negotiation."""
 
     session_id: str
     organization_id: UUID
     business_id: UUID
     industry: OrganizationIndustry
     access_mode: VoiceAccessMode
+    provider: str = "gemini"
     model: str
     voice: str
     webrtc_url: str
     webrtc_calls_url: str
-    data_channel_label: str = "oai-events"
+    websocket_url: Optional[str] = None
+    data_channel_label: str = "gemini-live"
     client_secret: EphemeralClientSecret
     capabilities: VoiceSessionCapabilities
     assistant_context: SafeVoiceAssistantContext
+
+
+class VoiceTranscribeRequest(BaseModel):
+    """Strict request schema for `POST /api/v1/voice/transcribe` (Gemini Transcribe STT)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    organization_id: UUID
+    business_id: Optional[UUID] = None
+    access_mode: VoiceAccessMode = VoiceAccessMode.ORGANIZATION_MEMBER
+    public_access_token: Optional[str] = Field(default=None, min_length=16, max_length=2048)
+    audio_base64: str = Field(..., min_length=4, max_length=14_000_000)
+    mime_type: str = Field(default="audio/wav", min_length=5, max_length=64)
+    language_hint: Optional[str] = Field(default=None, max_length=32)
+
+
+class VoiceTranscribeResponse(BaseModel):
+    """Response schema for `POST /api/v1/voice/transcribe` (Gemini Transcribe STT)."""
+
+    transcript: str
+    language: str
+    model: str
+
+
+class VoiceSynthesizeRequest(BaseModel):
+    """Strict request schema for `POST /api/v1/voice/synthesize` (Gemini TTS)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    organization_id: UUID
+    business_id: Optional[UUID] = None
+    access_mode: VoiceAccessMode = VoiceAccessMode.ORGANIZATION_MEMBER
+    public_access_token: Optional[str] = Field(default=None, min_length=16, max_length=2048)
+    text: str = Field(..., min_length=1, max_length=2000)
+    voice_override: Optional[RealtimeVoicePreset] = None

@@ -81,7 +81,7 @@ def build_stage4_test_env(
         SUPABASE_JWT_ISSUER=TEST_ISSUER,
         SUPABASE_JWT_AUDIENCE=TEST_AUDIENCE,
         SUPABASE_JWT_ALGORITHMS="ES256",
-        OPENAI_API_KEY=TEST_OPENAI_KEY,
+        GEMINI_API_KEY=TEST_OPENAI_KEY,
         OPENAI_REALTIME_MODEL="gpt-realtime",
         OPENAI_REALTIME_VOICE="alloy",
         OPENAI_REALTIME_SESSION_TTL_SECONDS=120,
@@ -119,7 +119,7 @@ def build_stage4_test_env(
             "expires_at": expires_ts,
             "session": {
                 "id": f"sess_stage4_{session_counter['count']:03d}",
-                "model": cfg.openai_realtime_model,
+                "model": cfg.gemini_live_model,
             },
         }
 

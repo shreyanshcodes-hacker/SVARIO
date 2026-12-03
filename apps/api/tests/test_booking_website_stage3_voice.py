@@ -84,7 +84,7 @@ def _build_env() -> Tuple[TestClient, ec.EllipticCurvePrivateKey]:
         SUPABASE_JWT_ISSUER=TEST_ISSUER,
         SUPABASE_JWT_AUDIENCE=TEST_AUDIENCE,
         SUPABASE_JWT_ALGORITHMS="ES256",
-        OPENAI_API_KEY="sk-permanent-secret-must-never-leak",
+        GEMINI_API_KEY="AQ.permanent-secret-must-never-leak",
     )
     verifier = SupabaseJWTVerifier(settings=settings, key_resolver=lambda _t, _h: pub)
     org_repo = InMemoryOrganizationRepository()
@@ -271,7 +271,7 @@ def test_public_service_discovery_booking_validation_idempotency_and_fail_closed
         SUPABASE_JWT_ISSUER=TEST_ISSUER,
         SUPABASE_JWT_AUDIENCE=TEST_AUDIENCE,
         SUPABASE_JWT_ALGORITHMS="ES256",
-        OPENAI_API_KEY="sk-permanent-secret-must-never-leak",
+        GEMINI_API_KEY="AQ.permanent-secret-must-never-leak",
     )
     verifier = SupabaseJWTVerifier(settings=settings, key_resolver=lambda _t, _h: pub)
     org_repo = InMemoryOrganizationRepository()
@@ -661,7 +661,7 @@ def test_production_salon_repository_and_stage9_migration_invariants() -> None:
     live_settings = Settings(
         SUPABASE_URL="https://real-project.supabase.co",
         SUPABASE_ANON_KEY="eyJrealanonkey",
-        OPENAI_API_KEY="sk-test",
+        GEMINI_API_KEY="AQ.test",
     )
     repo = get_salon_repository(settings=live_settings)
     assert isinstance(repo, SupabaseRestSalonRepository)

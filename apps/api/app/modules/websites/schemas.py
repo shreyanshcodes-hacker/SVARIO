@@ -382,7 +382,7 @@ class PublicWebsiteVoiceSessionResponse(BaseModel):
     voice: str
     webrtc_url: str
     webrtc_calls_url: str
-    data_channel_label: str = "oai-events"
+    data_channel_label: str = "gemini-live"
     client_secret: Dict[str, Any]
     capabilities: Dict[str, Any]
     assistant_context: Dict[str, Any]

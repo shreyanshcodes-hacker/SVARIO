@@ -288,16 +288,14 @@ export interface OnboardingBundleData {
 export type VoiceAccessModeType = "organization_member" | "public_visitor";
 
 export type RealtimeVoicePresetType =
-  | "alloy"
-  | "ash"
-  | "ballad"
-  | "coral"
-  | "echo"
-  | "sage"
-  | "shimmer"
-  | "verse"
-  | "marin"
-  | "cedar";
+  | "charon"
+  | "puck"
+  | "fenrir"
+  | "orus"
+  | "kore"
+  | "aoede"
+  | "leda"
+  | "zephyr";
 
 export interface VoiceSessionCreatePayload {
   organization_id: string;
@@ -342,10 +340,12 @@ export interface VoiceSessionCreateResponseData {
   business_id: string;
   industry: OrganizationIndustryType;
   access_mode: VoiceAccessModeType;
+  provider?: string;
   model: string;
   voice: string;
   webrtc_url: string;
   webrtc_calls_url: string;
+  websocket_url?: string | null;
   data_channel_label: string;
   client_secret: EphemeralClientSecretData;
   capabilities: VoiceSessionCapabilitiesData;

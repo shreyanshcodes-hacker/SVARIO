@@ -73,7 +73,7 @@ def _build_env() -> Tuple[TestClient, ec.EllipticCurvePrivateKey, InMemorySalonR
         SUPABASE_JWT_ISSUER=TEST_ISSUER,
         SUPABASE_JWT_AUDIENCE=TEST_AUDIENCE,
         SUPABASE_JWT_ALGORITHMS="ES256",
-        OPENAI_API_KEY="sk-test-web-s2",
+        GEMINI_API_KEY="AQ.test-web-s2",
     )
     verifier = SupabaseJWTVerifier(settings=settings, key_resolver=lambda _t, _h: pub)
     org_repo = InMemoryOrganizationRepository()
@@ -333,7 +333,7 @@ def test_asset_path_validation_cross_tenant_denial_and_missing_assistant_resilie
         SUPABASE_JWT_ISSUER=TEST_ISSUER,
         SUPABASE_JWT_AUDIENCE=TEST_AUDIENCE,
         SUPABASE_JWT_ALGORITHMS="ES256",
-        OPENAI_API_KEY="sk-test-web-s2-hardening",
+        GEMINI_API_KEY="AQ.test-web-s2-hardening",
     )
     verifier = SupabaseJWTVerifier(settings=settings, key_resolver=lambda _t, _h: pub)
     org_repo = InMemoryOrganizationRepository()

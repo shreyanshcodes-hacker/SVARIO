@@ -14,5 +14,5 @@ AI_SUBSYSTEM_BOUNDARY = SharedSubsystemBoundary(
         "Composes domain-specific personas, safety guardrails, escalation rules, "
         "and structured tool contracts for Salons, Clinics, and Hospitals."
     ),
-    planned_provider="OpenAI Realtime & Structured Outputs",
+    planned_provider="Google Gemini (google-genai) & Structured Outputs",
 )

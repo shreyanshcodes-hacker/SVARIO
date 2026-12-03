@@ -152,7 +152,7 @@ def _build_m1_m2_test_app(
         SUPABASE_JWT_ISSUER=issuer,
         SUPABASE_JWT_AUDIENCE=audience,
         SUPABASE_JWT_ALGORITHMS="ES256",
-        OPENAI_API_KEY="sk-proj-test-key-m1-m2-123456",
+        GEMINI_API_KEY="AQ.test-key-m1-m2-123456",
         VOICE_SESSION_RATE_LIMIT_PER_MINUTE=voice_rate_limit,
         VOICE_PUBLIC_TOKEN_SECRET="stage2-security-test-hmac-secret-1234567890",
         TRUSTED_PROXIES=trusted_proxies,

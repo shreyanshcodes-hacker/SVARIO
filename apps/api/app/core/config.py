@@ -10,19 +10,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _API_DIR = Path(__file__).resolve().parents[2]
 _REPO_ROOT = _API_DIR.parent.parent
 
-ALLOWED_REALTIME_VOICES = {
-    "alloy",
-    "ash",
-    "ballad",
-    "coral",
-    "echo",
-    "sage",
-    "shimmer",
-    "verse",
-    "marin",
-    "cedar",
-}
-
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables or .env file."""
@@ -79,34 +66,6 @@ class Settings(BaseSettings):
     )
     database_url: Optional[str] = Field(default=None, validation_alias="DATABASE_URL")
 
-    # --- Stage 3: OpenAI Realtime Voice Infrastructure Configuration ---
-    openai_api_key: Optional[str] = Field(
-        default=None,
-        validation_alias="OPENAI_API_KEY",
-        repr=False,
-    )
-    openai_realtime_model: str = Field(
-        default="gpt-realtime",
-        validation_alias="OPENAI_REALTIME_MODEL",
-    )
-    openai_realtime_voice: str = Field(
-        default="alloy",
-        validation_alias="OPENAI_REALTIME_VOICE",
-    )
-    openai_realtime_api_base_url: str = Field(
-        default="https://api.openai.com/v1",
-        validation_alias="OPENAI_REALTIME_API_BASE_URL",
-    )
-    openai_realtime_session_ttl_seconds: int = Field(
-        default=120,
-        ge=30,
-        le=600,
-        validation_alias="OPENAI_REALTIME_SESSION_TTL_SECONDS",
-    )
-    openai_realtime_modalities_raw: str = Field(
-        default="audio,text",
-        validation_alias="OPENAI_REALTIME_MODALITIES",
-    )
     voice_session_rate_limit_per_minute: int = Field(
         default=10,
         ge=1,
@@ -123,6 +82,63 @@ class Settings(BaseSettings):
         ge=60,
         le=86400,
         validation_alias="VOICE_PUBLIC_TOKEN_TTL_SECONDS",
+    )
+
+    # --- Google Gemini AI Platform Configuration ---
+    gemini_api_key: Optional[str] = Field(
+        default=None,
+        validation_alias="GEMINI_API_KEY",
+        repr=False,
+    )
+    gemini_chat_model: str = Field(
+        default="gemini-3.5-flash-lite",
+        validation_alias="GEMINI_CHAT_MODEL",
+    )
+    gemini_advanced_model: str = Field(
+        default="gemini-3.8-flash",
+        validation_alias="GEMINI_ADVANCED_MODEL",
+    )
+    gemini_stt_model: str = Field(
+        default="gemini-3.5-transcribe",
+        validation_alias="GEMINI_STT_MODEL",
+    )
+    gemini_tts_model: str = Field(
+        default="gemini-3.8-flash-lite-tts",
+        validation_alias="GEMINI_TTS_MODEL",
+    )
+    gemini_tts_enabled: bool = Field(
+        default=True,
+        validation_alias="GEMINI_TTS_ENABLED",
+    )
+    gemini_tts_voice: str = Field(
+        default="Charon",
+        validation_alias="GEMINI_TTS_VOICE",
+    )
+    gemini_live_model: str = Field(
+        default="gemini-2.5-flash-native-audio-latest",
+        validation_alias="GEMINI_LIVE_MODEL",
+    )
+    gemini_live_session_ttl_seconds: int = Field(
+        default=120,
+        ge=30,
+        le=600,
+        validation_alias="GEMINI_LIVE_SESSION_TTL_SECONDS",
+    )
+    gemini_request_timeout_seconds: float = Field(
+        default=20.0,
+        ge=2.0,
+        le=120.0,
+        validation_alias="GEMINI_REQUEST_TIMEOUT_SECONDS",
+    )
+    gemini_max_retries: int = Field(
+        default=3,
+        ge=0,
+        le=6,
+        validation_alias="GEMINI_MAX_RETRIES",
+    )
+    gemini_api_version: str = Field(
+        default="v1beta",
+        validation_alias="GEMINI_API_VERSION",
     )
 
     # --- Stage 3B-2: Distributed Redis State Configuration (Upstash REST) ---
@@ -261,24 +277,6 @@ class Settings(BaseSettings):
             raise ValueError("SVARIO_STAGE must be a non-negative integer.")
         return value
 
-    @field_validator("openai_realtime_voice")
-    @classmethod
-    def validate_realtime_voice(cls, value: str) -> str:
-        cleaned = value.strip().lower()
-        if cleaned not in ALLOWED_REALTIME_VOICES:
-            raise ValueError(
-                f"OPENAI_REALTIME_VOICE must be one of {sorted(ALLOWED_REALTIME_VOICES)}."
-            )
-        return cleaned
-
-    @field_validator("openai_realtime_model")
-    @classmethod
-    def validate_realtime_model(cls, value: str) -> str:
-        cleaned = value.strip()
-        if len(cleaned) < 3:
-            raise ValueError("OPENAI_REALTIME_MODEL must be a valid model identifier.")
-        return cleaned
-
     @field_validator("trusted_proxies_raw")
     @classmethod
     def validate_trusted_proxies(cls, value: str) -> str:
@@ -385,30 +383,14 @@ class Settings(BaseSettings):
         )
 
     @property
-    def is_openai_configured(self) -> bool:
-        """Check whether a non-placeholder backend OpenAI API key is configured."""
-        if not self.openai_api_key:
+    def is_gemini_configured(self) -> bool:
+        """Check whether a non-placeholder backend Google Gemini API key is configured."""
+        if not self.gemini_api_key:
             return False
-        cleaned = self.openai_api_key.strip()
+        cleaned = self.gemini_api_key.strip()
         if not cleaned or "placeholder" in cleaned.lower() or cleaned.startswith("your-"):
             return False
         return True
-
-    @property
-    def realtime_modalities(self) -> List[str]:
-        """Return allowed OpenAI Realtime session modalities (audio, text)."""
-        allowed = {"audio", "text"}
-        parsed = [
-            item.strip().lower()
-            for item in self.openai_realtime_modalities_raw.split(",")
-            if item.strip().lower() in allowed
-        ]
-        return parsed if parsed else ["audio", "text"]
-
-    @property
-    def effective_realtime_base_url(self) -> str:
-        """Return normalized OpenAI Realtime base URL without trailing slash."""
-        return self.openai_realtime_api_base_url.strip().rstrip("/")
 
 
 @lru_cache(maxsize=4)

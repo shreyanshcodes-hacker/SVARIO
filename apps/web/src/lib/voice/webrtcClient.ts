@@ -14,6 +14,7 @@
  */
 
 import { createVoiceSessionApi, executeVoiceToolApi } from "@/lib/api";
+import { GeminiLiveTransport } from "./geminiLiveTransport";
 import type {
   AgentToolNameType,
   LanguageCodeType,
@@ -169,6 +170,7 @@ export class SvarioWebRtcVoiceClient {
   };
 
   private peerConnection: RTCPeerConnection | null = null;
+  private geminiTransport: GeminiLiveTransport | null = null;
   private dataChannel: RTCDataChannel | null = null;
   private localStream: MediaStream | null = null;
   private remoteAudioElement: HTMLAudioElement | null = null;
@@ -401,7 +403,110 @@ export class SvarioWebRtcVoiceClient {
       return;
     }
 
-    // 3. Create RTCPeerConnection, attach tracks, data channel, and negotiate SDP
+    // 3. Use Gemini Live WebSocket transport when websocket_url is provided and no WebRTC test adapter is injected
+    const shouldUseGeminiLive =
+      Boolean(sessionData.websocket_url) &&
+      !this.adapters.createPeerConnection &&
+      !this.adapters.exchangeSdpOffer &&
+      typeof WebSocket !== "undefined";
+
+    if (shouldUseGeminiLive && sessionData.websocket_url && this.localStream) {
+      try {
+        const transport = new GeminiLiveTransport();
+        this.geminiTransport = transport;
+        transport.connect(
+          sessionData.websocket_url,
+          sessionData.client_secret.value,
+          sessionData.model,
+          sessionData.voice,
+          this.localStream,
+          {
+            onOpen: () => {
+              this.state = "connected";
+              this.appendTelemetry(
+                "lifecycle",
+                "gemini.live.connected",
+                `Connected to Gemini Live (${sessionData.model}, ${sessionData.voice} voice).`
+              );
+              this.scheduleSessionExpiration(sessionData);
+              this.emitSnapshot();
+            },
+            onListening: () => {
+              this.state = "listening";
+              this.emitSnapshot();
+            },
+            onSpeaking: () => {
+              this.state = "speaking";
+              this.playbackState = {
+                ...this.playbackState,
+                remoteTrackReceived: true,
+                isPlaying: true,
+              };
+              this.emitSnapshot();
+            },
+            onProcessing: () => {
+              this.state = "processing";
+              this.emitSnapshot();
+            },
+            onInterrupted: () => {
+              this.state = "listening";
+              this.playbackState = {
+                ...this.playbackState,
+                isPlaying: false,
+              };
+              this.emitSnapshot();
+            },
+            onToolCall: async (callId, name, args) => {
+              const execFn = this.adapters.executeVoiceTool ?? executeVoiceToolApi;
+              const result = await execFn(
+                {
+                  organization_id: sessionData.organization_id,
+                  business_id: sessionData.business_id,
+                  session_id: sessionData.session_id,
+                  call_id: callId,
+                  tool_name: name as AgentToolNameType,
+                  arguments: args,
+                  access_mode: sessionData.access_mode,
+                  public_access_token: this.lastConnectArgs?.payload.public_access_token,
+                },
+                this.lastConnectArgs?.accessToken
+              );
+              this.lastToolExecution = {
+                callId,
+                toolName: name as AgentToolNameType,
+                status: result.status === "succeeded" ? "succeeded" : "rejected",
+                summary: `${name}: ${result.status}`,
+                timestamp: new Date().toISOString(),
+              };
+              this.emitSnapshot();
+              return result.output;
+            },
+            onError: (msg) => {
+              this.transitionToError("REALTIME_UPSTREAM_ERROR", msg, true);
+            },
+            onClose: () => {
+              if (this.state !== "ended" && this.state !== "idle" && this.state !== "error") {
+                this.transitionToError(
+                  "WEBRTC_CONNECTION_FAILED",
+                  "Gemini Live session closed unexpectedly. Click Reconnect to resume.",
+                  true
+                );
+              }
+            },
+          }
+        );
+        return;
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Failed to initialize Gemini Live transport.";
+        this.transitionToError("WEBRTC_CONNECTION_FAILED", msg, true);
+        return;
+      }
+    }
+
+    // 3b. Fallback / WebRTC adapter path (used by unit tests & WebRTC-compatible endpoints)
     try {
       const createPc =
         this.adapters.createPeerConnection ??
@@ -1484,6 +1589,11 @@ export class SvarioWebRtcVoiceClient {
    * and close RTCPeerConnection.
    */
   public cleanupResources(): void {
+    if (this.geminiTransport) {
+      this.geminiTransport.close();
+      this.geminiTransport = null;
+    }
+
     if (this.expirationTimer) {
       clearTimeout(this.expirationTimer);
       this.expirationTimer = null;

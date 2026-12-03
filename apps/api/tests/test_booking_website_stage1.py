@@ -51,7 +51,7 @@ def _build_env() -> Tuple[TestClient, ec.EllipticCurvePrivateKey]:
         SUPABASE_JWT_ISSUER=TEST_ISSUER,
         SUPABASE_JWT_AUDIENCE=TEST_AUDIENCE,
         SUPABASE_JWT_ALGORITHMS="ES256",
-        OPENAI_API_KEY="sk-test-web-s1",
+        GEMINI_API_KEY="AQ.test-web-s1",
     )
     verifier = SupabaseJWTVerifier(settings=settings, key_resolver=lambda _t, _h: pub)
     org_repo = InMemoryOrganizationRepository()

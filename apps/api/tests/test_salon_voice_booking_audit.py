@@ -69,7 +69,7 @@ def _setup_env() -> Tuple[TestClient, Dict[str, Any]]:
         SUPABASE_JWT_ISSUER=TEST_ISSUER,
         SUPABASE_JWT_AUDIENCE=TEST_AUDIENCE,
         SUPABASE_JWT_ALGORITHMS="ES256",
-        OPENAI_API_KEY="sk-test-audit-key",
+        GEMINI_API_KEY="AQ.test-audit-key",
         OPENAI_REALTIME_MODEL="gpt-realtime",
         OPENAI_REALTIME_VOICE="alloy",
         VOICE_SESSION_RATE_LIMIT_PER_MINUTE=60,
@@ -97,7 +97,7 @@ def _setup_env() -> Tuple[TestClient, Dict[str, Any]]:
     async def _mock_mint(cfg: Settings, _payload: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "id": session_id,
-            "model": cfg.openai_realtime_model,
+            "model": cfg.gemini_live_model,
             "client_secret": {
                 "value": "ek_audit_ephemeral",
                 "expires_at": int((datetime.now(timezone.utc) + timedelta(seconds=120)).timestamp()),

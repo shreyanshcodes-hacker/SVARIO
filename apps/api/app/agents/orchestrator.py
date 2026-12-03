@@ -67,6 +67,7 @@ from app.modules.salons.service import (
     build_salon_workflow_service,
 )
 from app.core.config import Settings, get_settings
+from app.core.gemini_client import GeminiClientService, get_gemini_client_service
 from app.core.state_protocols import ContextStoreProtocol, RateLimiterProtocol
 from app.modules.voice.rate_limit import VoiceSessionRateLimiter, get_voice_rate_limiter
 
@@ -126,6 +127,7 @@ class AgentOrchestrator:
         model_response_generator: Optional[ModelResponseGeneratorCallable] = None,
         salon_service: Optional[SalonWorkflowService] = None,
         clinic_service: Optional[ClinicWorkflowService] = None,
+        gemini_client: Optional[GeminiClientService] = None,
     ) -> None:
         self._context_manager = context_manager or get_conversation_context_manager()
         self._intent_classifier = intent_classifier or IntentClassifier()
@@ -137,6 +139,7 @@ class AgentOrchestrator:
         self._model_response_generator = model_response_generator
         self._salon_service = salon_service or build_salon_workflow_service()
         self._clinic_service = clinic_service or get_clinic_workflow_service()
+        self._gemini_client = gemini_client
 
     @property
     def context_manager(self) -> ContextStoreProtocol:
@@ -862,6 +865,22 @@ class AgentOrchestrator:
                     executed_tools=executed_tools,
                     clarification_question=clarification_question,
                 )
+        elif self._gemini_client is not None and self._gemini_client.is_configured:
+            try:
+                spoken_response = await self._compose_gemini_grounded_response(
+                    bundle=bundle,
+                    user_input=user_input,
+                    intent_result=intent_result,
+                    executed_tools=executed_tools,
+                    clarification_question=clarification_question,
+                )
+            except Exception:
+                spoken_response = self._compose_grounded_response(
+                    bundle=bundle,
+                    intent_result=intent_result,
+                    executed_tools=executed_tools,
+                    clarification_question=clarification_question,
+                )
         else:
             spoken_response = self._compose_grounded_response(
                 bundle=bundle,
@@ -1322,6 +1341,182 @@ class AgentOrchestrator:
             "Would you like me to check our operating hours, FAQs, or log a request for human staff assistance?"
         )
 
+    async def _compose_gemini_grounded_response(
+        self,
+        *,
+        bundle: OnboardingBundleResponse,
+        user_input: str,
+        intent_result: IntentClassificationResult,
+        executed_tools: List[ExecutedToolCallSummary],
+        clarification_question: Optional[str],
+    ) -> str:
+        """Compose a natural receptionist reply via Gemini grounded strictly in tool outputs."""
+        import json as _json
+        from app.agents.instructions import build_stage4_agent_instructions
+
+        if self._gemini_client is None:
+            return self._compose_grounded_response(
+                bundle=bundle,
+                intent_result=intent_result,
+                executed_tools=executed_tools,
+                clarification_question=clarification_question,
+            )
+
+        use_advanced = (
+            intent_result.intent in {AgentIntent.UNKNOWN, AgentIntent.HUMAN_SUPPORT}
+            or intent_result.confidence < 0.65
+            or len(executed_tools) > 1
+        )
+        system_prompt = build_stage4_agent_instructions(bundle)
+        tool_summary = [
+            {
+                "tool_name": t.tool_name.value,
+                "status": t.status,
+                "output": t.output,
+            }
+            for t in executed_tools
+        ]
+        prompt = (
+            f"Customer message: {user_input}\n"
+            f"Detected intent: {intent_result.intent.value}\n"
+            f"Response language: {intent_result.detected_language.value}\n"
+            f"Verified tool results JSON: {_json.dumps(tool_summary, default=str)}\n"
+            f"Clarification needed: {clarification_question or 'None'}\n\n"
+            "Reply concisely and warmly as the receptionist using ONLY the verified tool results above. "
+            "Do not invent prices, staff, or availability."
+        )
+        response = await self._gemini_client.generate_content(
+            contents=prompt,
+            system_instruction=system_prompt,
+            use_advanced=use_advanced,
+            temperature=0.25,
+            max_output_tokens=256,
+            organization_id=bundle.organization.id,
+            feature_category="receptionist_chat",
+            timeout_seconds=self._response_timeout_seconds,
+        )
+        text = (getattr(response, "text", None) or "").strip()
+        if not text:
+            return self._compose_grounded_response(
+                bundle=bundle,
+                intent_result=intent_result,
+                executed_tools=executed_tools,
+                clarification_question=clarification_question,
+            )
+        return text
+
+    async def run_gemini_function_calling_turn(
+        self,
+        *,
+        bundle: OnboardingBundleResponse,
+        session_id: str,
+        user_input: str,
+        actor: Optional[AuthenticatedUser] = None,
+        actor_user_id: Optional[UUID] = None,
+        rate_limit_key: str = "default",
+        use_advanced: bool = False,
+    ) -> Dict[str, Any]:
+        """Execute a Gemini turn with native FunctionDeclarations routed through FastAPI tools."""
+        from google.genai import types
+        from app.agents.instructions import (
+            build_gemini_tool_declarations,
+            build_stage4_agent_instructions,
+        )
+
+        if self._gemini_client is None or not self._gemini_client.is_configured:
+            turn = await self.process_turn(
+                bundle=bundle,
+                session_id=session_id,
+                user_input=user_input,
+                actor=actor,
+                actor_user_id=actor_user_id,
+                rate_limit_key=rate_limit_key,
+            )
+            return {
+                "spoken_response": turn.spoken_response,
+                "tool_calls": [t.model_dump(mode="json") for t in turn.tool_calls],
+                "provider": "deterministic_fallback",
+            }
+
+        industry_agent = get_industry_agent(bundle.organization.industry)
+        gemini_tools = build_gemini_tool_declarations(allowed_tools=industry_agent.allowed_tools)
+        system_prompt = build_stage4_agent_instructions(bundle)
+        contents: List[Any] = [user_input]
+        executed_summaries: List[Dict[str, Any]] = []
+
+        for step in range(self._max_tool_calls_per_turn):
+            response = await self._gemini_client.generate_content(
+                contents=contents,
+                system_instruction=system_prompt,
+                use_advanced=use_advanced,
+                tools=gemini_tools,
+                temperature=0.2,
+                max_output_tokens=384,
+                organization_id=bundle.organization.id,
+                feature_category="receptionist_function_calling",
+            )
+            fn_calls = getattr(response, "function_calls", None) or []
+            if not fn_calls:
+                return {
+                    "spoken_response": (getattr(response, "text", None) or "").strip(),
+                    "tool_calls": executed_summaries,
+                    "provider": "gemini",
+                }
+
+            candidates = getattr(response, "candidates", None) or []
+            if candidates and getattr(candidates[0], "content", None):
+                contents.append(candidates[0].content)
+
+            fn_response_parts: List[types.Part] = []
+            for idx, call in enumerate(fn_calls[: self._max_tool_calls_per_turn]):
+                raw_name = str(getattr(call, "name", "") or "")
+                raw_args = dict(getattr(call, "args", None) or {})
+                try:
+                    tool_enum = AgentToolName(raw_name)
+                    tool_res = await self.execute_realtime_tool(
+                        bundle=bundle,
+                        session_id=session_id,
+                        call_id=f"gem_{step}_{idx}",
+                        tool_name=tool_enum,
+                        arguments=raw_args,
+                        actor=actor,
+                        actor_user_id=actor_user_id,
+                        rate_limit_key=rate_limit_key,
+                    )
+                    output_payload = tool_res.output
+                    executed_summaries.append(
+                        {"tool_name": raw_name, "status": tool_res.status, "output": output_payload}
+                    )
+                except ValueError:
+                    output_payload = {"error": "unknown_tool", "message": f"Tool '{raw_name}' is not permitted."}
+                    executed_summaries.append(
+                        {"tool_name": raw_name, "status": "rejected", "output": output_payload}
+                    )
+
+                fn_response_parts.append(
+                    types.Part.from_function_response(
+                        name=raw_name,
+                        response={"result": output_payload},
+                    )
+                )
+
+            contents.append(types.Content(role="user", parts=fn_response_parts))
+
+        final_resp = await self._gemini_client.generate_content(
+            contents=contents,
+            system_instruction=system_prompt,
+            use_advanced=use_advanced,
+            temperature=0.2,
+            max_output_tokens=384,
+            organization_id=bundle.organization.id,
+            feature_category="receptionist_function_calling",
+        )
+        return {
+            "spoken_response": (getattr(final_resp, "text", None) or "").strip(),
+            "tool_calls": executed_summaries,
+            "provider": "gemini",
+        }
+
 
 _default_orchestrator = AgentOrchestrator()
 
@@ -1330,10 +1525,12 @@ def get_agent_orchestrator(
     settings: Settings = Depends(get_settings),
     context_manager: ContextStoreProtocol = Depends(get_conversation_context_manager),
     rate_limiter: RateLimiterProtocol = Depends(get_voice_rate_limiter),
+    gemini_client: GeminiClientService = Depends(get_gemini_client_service),
 ) -> AgentOrchestrator:
     """Return the configured Stage 4 AgentOrchestrator."""
     resolved_settings = settings if isinstance(settings, Settings) else get_settings()
-    if resolved_settings.is_redis_configured or resolved_settings.is_production:
+    resolved_gemini = gemini_client if isinstance(gemini_client, GeminiClientService) else get_gemini_client_service()
+    if resolved_settings.is_redis_configured or resolved_settings.is_production or resolved_gemini.is_configured:
         resolved_ctx = (
             context_manager
             if isinstance(context_manager, ContextStoreProtocol)
@@ -1347,6 +1544,7 @@ def get_agent_orchestrator(
         return AgentOrchestrator(
             context_manager=resolved_ctx,
             rate_limiter=resolved_rl,
+            gemini_client=resolved_gemini,
         )
     return _default_orchestrator
 

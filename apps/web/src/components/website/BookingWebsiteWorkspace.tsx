@@ -1087,7 +1087,7 @@ export function BookingWebsiteWorkspace({
               <div>
                 <h2 className="text-lg font-bold text-[#F5F7FC]">AI Receptionist Configuration</h2>
                 <p className="mt-1 text-xs text-[#A7B0C4]">
-                  Shared with your existing OpenAI Realtime voice receptionist — no duplicate voice engine.
+                  Shared with your existing Google Gemini voice receptionist — no duplicate voice engine.
                 </p>
               </div>
               <Link

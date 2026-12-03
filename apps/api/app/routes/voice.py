@@ -1,8 +1,9 @@
 """Stage 3 & Stage 4 Voice Session, Public Access Token, Tool Execution & Agent Turn routes."""
 
+import base64
 from typing import Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
 from app.agents.schemas import (
     AgentTurnRequest,
@@ -10,6 +11,11 @@ from app.agents.schemas import (
     SessionConversationContext,
     VoiceToolExecutionRequest,
     VoiceToolExecutionResponse,
+)
+from app.core.ai_usage import (
+    AIUsageTracker,
+    OrganizationAIUsageSummary,
+    get_ai_usage_tracker,
 )
 from app.core.auth import (
     AuthenticatedUser,
@@ -20,11 +26,15 @@ from app.core.auth import (
 )
 from app.core.client_ip import resolve_client_ip
 from app.core.config import Settings, get_settings
+from app.modules.onboarding.service import OnboardingService, get_onboarding_service
 from app.modules.voice.schemas import (
     PublicVoiceTokenCreateRequest,
     PublicVoiceTokenResponse,
     VoiceSessionCreateRequest,
     VoiceSessionCreateResponse,
+    VoiceSynthesizeRequest,
+    VoiceTranscribeRequest,
+    VoiceTranscribeResponse,
 )
 from app.modules.voice.service import VoiceSessionService, get_voice_session_service
 
@@ -50,7 +60,7 @@ async def get_optional_current_user(
     "/voice/sessions",
     response_model=VoiceSessionCreateResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Create a short-lived OpenAI Realtime WebRTC voice session",
+    summary="Create a short-lived Google Gemini Live voice session",
 )
 async def create_voice_session(
     payload: VoiceSessionCreateRequest,
@@ -147,3 +157,86 @@ async def get_voice_session_context(
         session_id=session_id,
         organization_id=organization_id,
     )
+
+
+@router.post(
+    "/voice/transcribe",
+    response_model=VoiceTranscribeResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Transcribe customer speech using Gemini Transcribe (STT)",
+)
+async def transcribe_voice_audio(
+    payload: VoiceTranscribeRequest,
+    request: Request,
+    actor: Optional[AuthenticatedUser] = Depends(get_optional_current_user),
+    settings: Settings = Depends(get_settings),
+    service: VoiceSessionService = Depends(get_voice_session_service),
+) -> VoiceTranscribeResponse:
+    """Decode base64 audio and transcribe with `gemini-3.5-transcribe`."""
+    try:
+        audio_bytes = base64.b64decode(payload.audio_base64, validate=True)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid base64 audio payload.",
+        ) from exc
+
+    return await service.transcribe_audio(
+        actor=actor,
+        client_ip=resolve_client_ip(request, settings),
+        organization_id=payload.organization_id,
+        business_id=payload.business_id,
+        access_mode=payload.access_mode,
+        public_access_token=payload.public_access_token,
+        audio_bytes=audio_bytes,
+        mime_type=payload.mime_type,
+        language_hint=payload.language_hint,
+    )
+
+
+@router.post(
+    "/voice/synthesize",
+    status_code=status.HTTP_200_OK,
+    summary="Synthesize receptionist speech using Gemini TTS",
+)
+async def synthesize_voice_speech(
+    payload: VoiceSynthesizeRequest,
+    request: Request,
+    actor: Optional[AuthenticatedUser] = Depends(get_optional_current_user),
+    settings: Settings = Depends(get_settings),
+    service: VoiceSessionService = Depends(get_voice_session_service),
+) -> Response:
+    """Synthesize natural receptionist audio via `gemini-3.8-flash-lite-tts`."""
+    audio_bytes, mime_type, voice_name = await service.synthesize_speech(
+        actor=actor,
+        client_ip=resolve_client_ip(request, settings),
+        payload=payload,
+    )
+    return Response(
+        content=audio_bytes,
+        media_type=mime_type,
+        headers={
+            "X-Gemini-Voice": voice_name,
+            "X-Gemini-Model": settings.gemini_tts_model,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get(
+    "/organizations/{organization_id}/ai-usage",
+    response_model=OrganizationAIUsageSummary,
+    status_code=status.HTTP_200_OK,
+    summary="Get tenant-isolated Gemini AI usage & cost summary (Organization member only)",
+)
+async def get_organization_ai_usage(
+    organization_id: UUID,
+    actor: AuthenticatedUser = Depends(get_current_user),
+    onboarding_service: OnboardingService = Depends(get_onboarding_service),
+    tracker: AIUsageTracker = Depends(get_ai_usage_tracker),
+) -> OrganizationAIUsageSummary:
+    """Return AI usage and cost metrics strictly scoped to the verified organization."""
+    await onboarding_service.get_onboarding_bundle(
+        actor=actor, organization_id=organization_id
+    )
+    return tracker.get_organization_summary(organization_id)

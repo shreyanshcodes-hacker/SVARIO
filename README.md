@@ -26,8 +26,8 @@
 
 ## 2. Verified Features
 
-### AI Voice Receptionist (OpenAI Realtime WebRTC)
-- Real-time bidirectional browser audio over OpenAI Realtime WebRTC with short-lived server-minted ephemeral credentials.
+### AI Voice Receptionist (Google Gemini Live, Transcribe & TTS)
+- Real-time bidirectional browser audio over Google Gemini Live (`google-genai`) with short-lived server-minted ephemeral credentials, plus `gemini-3.5-transcribe` STT and `gemini-3.8-flash-lite-tts` TTS.
 - Live salon **service & pricing discovery** directly from Supabase (`get_salon_services`).
 - Real-time **stylist & slot availability** checks respecting business hours, staff shifts, breaks, holidays, and existing bookings (`check_salon_availability`).
 - **Automatic appointment booking** with explicit customer confirmation, PostgreSQL GiST double-booking prevention (`excl_salon_appointments_no_staff_overlap`), and idempotency (`create_salon_appointment`).
@@ -64,7 +64,7 @@
 | **Backend** | Python 3, FastAPI, Pydantic v2, `httpx` |
 | **Database & Storage** | Supabase PostgreSQL 17 with Forced Row Level Security (RLS) & Private Storage |
 | **Authentication** | Supabase Auth + FastAPI JWKS/JWT Verification |
-| **Voice Runtime** | OpenAI Realtime API (WebRTC + `oai-events` Data Channel) |
+| **Voice Runtime** | Google Gemini Live, Transcribe & TTS (`google-genai`) |
 | **Testing** | Pytest (Backend) + Vitest & React Testing Library (Frontend) |
 | **Deployment** | Vercel (Frontend) + Render / Unified Docker Image (Backend) |
 

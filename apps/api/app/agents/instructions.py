@@ -631,3 +631,38 @@ def build_realtime_tool_definitions(
         return all_tools
     permitted_names = {tool.value for tool in allowed_tools}
     return [tool for tool in all_tools if tool.get("name") in permitted_names]
+
+
+def _clean_json_schema_for_gemini(schema: Any) -> Any:
+    """Recursively remove JSON Schema keys unsupported by Gemini FunctionDeclaration."""
+    if isinstance(schema, dict):
+        return {
+            k: _clean_json_schema_for_gemini(v)
+            for k, v in schema.items()
+            if k != "additionalProperties"
+        }
+    if isinstance(schema, list):
+        return [_clean_json_schema_for_gemini(item) for item in schema]
+    return schema
+
+
+def build_gemini_tool_declarations(
+    allowed_tools: Optional[Iterable[AgentToolName]] = None,
+) -> List[Any]:
+    """Convert Svario tool definitions into Google Gemini `types.Tool` FunctionDeclarations."""
+    from google.genai import types
+
+    raw_tools = build_realtime_tool_definitions(allowed_tools=allowed_tools)
+    declarations: List[types.FunctionDeclaration] = []
+    for tool in raw_tools:
+        params = _clean_json_schema_for_gemini(tool.get("parameters") or {"type": "object", "properties": {}})
+        declarations.append(
+            types.FunctionDeclaration(
+                name=str(tool["name"]),
+                description=str(tool.get("description") or ""),
+                parameters_json_schema=params,
+            )
+        )
+    if not declarations:
+        return []
+    return [types.Tool(function_declarations=declarations)]

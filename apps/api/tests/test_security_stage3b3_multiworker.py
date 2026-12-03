@@ -299,7 +299,7 @@ def _build_worker_instance(
         SUPABASE_JWT_ISSUER="https://test-project.supabase.co/auth/v1",
         SUPABASE_JWT_AUDIENCE="authenticated",
         SUPABASE_JWT_ALGORITHMS="ES256",
-        OPENAI_API_KEY="sk-proj-stage3b3-test-key-123456",
+        GEMINI_API_KEY="AQ.stage3b3-test-key-123456",
         VOICE_SESSION_RATE_LIMIT_PER_MINUTE=voice_rate_limit,
         VOICE_PUBLIC_TOKEN_SECRET="stage3b3-worker-hmac-secret-key-0123456789abcdef",
         UPSTASH_REDIS_REST_URL=redis_server.base_url,

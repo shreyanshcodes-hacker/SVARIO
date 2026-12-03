@@ -28,7 +28,7 @@ from app.modules.voice.service import (
 TEST_ISSUER = "https://test-project.supabase.co/auth/v1"
 TEST_AUDIENCE = "authenticated"
 TEST_KID = "svario-stage3-test-key"
-TEST_PERMANENT_OPENAI_KEY = "sk-proj-permanent-secret-master-key-do-not-expose-999"
+TEST_PERMANENT_GEMINI_KEY = "AQ.test-permanent-gemini-secret-master-key-do-not-expose-999"
 
 
 def make_token(
@@ -58,7 +58,7 @@ def make_token(
 
 def build_stage3_test_env(
     *,
-    openai_api_key: str = TEST_PERMANENT_OPENAI_KEY,
+    gemini_api_key: str = TEST_PERMANENT_GEMINI_KEY,
     rate_limit_per_min: int = 5,
     upstream_handler: Callable[[Settings, Dict[str, Any]], Dict[str, Any]] | None = None,
 ) -> tuple[TestClient, ec.EllipticCurvePrivateKey, List[Dict[str, Any]]]:
@@ -72,10 +72,10 @@ def build_stage3_test_env(
         SUPABASE_JWT_ISSUER=TEST_ISSUER,
         SUPABASE_JWT_AUDIENCE=TEST_AUDIENCE,
         SUPABASE_JWT_ALGORITHMS="ES256",
-        OPENAI_API_KEY=openai_api_key,
-        OPENAI_REALTIME_MODEL="gpt-4o-realtime-preview",
-        OPENAI_REALTIME_VOICE="alloy",
-        OPENAI_REALTIME_SESSION_TTL_SECONDS=120,
+        GEMINI_API_KEY=gemini_api_key,
+        GEMINI_LIVE_MODEL="gemini-2.5-flash-native-audio-latest",
+        GEMINI_TTS_VOICE="Charon",
+        GEMINI_LIVE_SESSION_TTL_SECONDS=120,
         VOICE_SESSION_RATE_LIMIT_PER_MINUTE=rate_limit_per_min,
         VOICE_PUBLIC_TOKEN_SECRET="stage3-unit-test-hmac-secret-key-2026",
     )
@@ -102,7 +102,7 @@ def build_stage3_test_env(
         )
         return {
             "id": "sess_stage3_ephemeral_001",
-            "model": cfg.openai_realtime_model,
+            "model": cfg.gemini_live_model,
             "client_secret": {
                 "value": "ek_ephemeral_short_lived_token_abc123xyz",
                 "expires_at": expires_ts,
@@ -205,9 +205,9 @@ def test_invalid_business_and_cross_tenant_access_rejected() -> None:
 
 
 def test_missing_openai_key_handled_safely() -> None:
-    """3. Missing or placeholder OPENAI_API_KEY returns 503 Service Unavailable safely."""
+    """3. Missing or placeholder GEMINI_API_KEY returns 503 Service Unavailable safely."""
     client, priv, _ = build_stage3_test_env(
-        openai_api_key="your-openai-api-key-placeholder"
+        gemini_api_key="your-gemini-api-key-placeholder"
     )
     owner_token = make_token(priv, uuid4())
     org_id = create_org_Helper(client, owner_token)
@@ -222,12 +222,12 @@ def test_missing_openai_key_handled_safely() -> None:
 
 
 def test_upstream_openai_failure_handled_safely() -> None:
-    """4. Upstream OpenAI failure returns 502 Bad Gateway without leaking permanent secrets."""
+    """4. Upstream Gemini Live failure returns 502 Bad Gateway without leaking permanent secrets."""
 
     def _failing_upstream(_cfg: Settings, _payload: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Upstream voice provider rejected Realtime session initialization (status 500).",
+            detail="Upstream voice provider rejected Live session initialization (status 500).",
         )
 
     client, priv, _ = build_stage3_test_env(upstream_handler=_failing_upstream)
@@ -241,7 +241,7 @@ def test_upstream_openai_failure_handled_safely() -> None:
     )
     assert resp.status_code == 502
     raw_text = resp.text
-    assert TEST_PERMANENT_OPENAI_KEY not in raw_text
+    assert TEST_PERMANENT_GEMINI_KEY not in raw_text
 
 
 def test_short_lived_credential_contract_and_secrets_never_exposed() -> None:
@@ -290,19 +290,20 @@ def test_short_lived_credential_contract_and_secrets_never_exposed() -> None:
         resp = client.post(
             "/api/v1/voice/sessions",
             headers={"Authorization": f"Bearer {owner_token}"},
-            json={"organization_id": org_id, "voice_override": "shimmer"},
+            json={"organization_id": org_id, "voice_override": "puck"},
         )
         assert resp.status_code == 201
         body = resp.json()
 
-        # Verify permanent OpenAI key is never anywhere in the response
-        assert TEST_PERMANENT_OPENAI_KEY not in resp.text
+        # Verify permanent Gemini key is never anywhere in the response
+        assert TEST_PERMANENT_GEMINI_KEY not in resp.text
         assert body["client_secret"]["value"] == "ek_ephemeral_short_lived_token_abc123xyz"
         assert body["client_secret"]["ttl_seconds"] > 0
         assert body["organization_id"] == org_id
         assert body["industry"] == industry
-        assert body["voice"] == "shimmer"
-        assert body["data_channel_label"] == "oai-events"
+        assert body["provider"] == "gemini"
+        assert body["voice"] == "Puck"
+        assert body["data_channel_label"] == "gemini-live"
         assert body["capabilities"]["raw_audio_storage_enabled"] is False
         assert body["capabilities"]["transcript_storage_enabled"] is False
         expected_salon_caps = industry == "salon"
@@ -317,16 +318,12 @@ def test_short_lived_credential_contract_and_secrets_never_exposed() -> None:
 
         # Verify healthcare administrative-only guardrails are enforced for clinic & hospital
         last_upstream = upstream_calls[-1]
-        session_cfg = last_upstream["session"]
-        assert session_cfg["output_modalities"] == ["audio"]
-        assert session_cfg["audio"]["input"]["transcription"] is None
-        assert session_cfg["audio"]["input"]["turn_detection"]["type"] == "server_vad"
-        assert session_cfg["audio"]["input"]["turn_detection"]["create_response"] is True
-        assert session_cfg["audio"]["output"]["voice"] == "shimmer"
+        assert last_upstream["provider"] == "gemini"
+        assert last_upstream["voice"] == "Puck"
         if industry in {"clinic", "hospital"}:
             assert body["assistant_context"]["administrative_only_guardrails"] is True
-            assert "ADMINISTRATIVE-ONLY" in session_cfg["instructions"]
-            assert "NEVER provide medical diagnosis" in session_cfg["instructions"]
+            assert "ADMINISTRATIVE-ONLY" in last_upstream["instructions"]
+            assert "NEVER provide medical diagnosis" in last_upstream["instructions"]
         else:
             assert body["assistant_context"]["administrative_only_guardrails"] is False
 
@@ -440,7 +437,7 @@ def test_salon_realtime_tools_and_end_to_end_booking_flow() -> None:
         SUPABASE_JWT_ISSUER=TEST_ISSUER,
         SUPABASE_JWT_AUDIENCE=TEST_AUDIENCE,
         SUPABASE_JWT_ALGORITHMS="ES256",
-        OPENAI_API_KEY=TEST_PERMANENT_OPENAI_KEY,
+        GEMINI_API_KEY=TEST_PERMANENT_GEMINI_KEY,
         OPENAI_REALTIME_MODEL="gpt-realtime",
         OPENAI_REALTIME_VOICE="alloy",
         OPENAI_REALTIME_SESSION_TTL_SECONDS=120,
@@ -477,7 +474,7 @@ def test_salon_realtime_tools_and_end_to_end_booking_flow() -> None:
         )
         return {
             "id": "sess_salon_e2e_001",
-            "model": cfg.openai_realtime_model,
+            "model": cfg.gemini_live_model,
             "client_secret": {
                 "value": "ek_ephemeral_salon_e2e_token",
                 "expires_at": expires_ts,
@@ -561,8 +558,7 @@ def test_salon_realtime_tools_and_end_to_end_booking_flow() -> None:
     assert sess_body["capabilities"]["appointment_booking_enabled"] is True
     assert sess_body["capabilities"]["industry_workflows_enabled"] is True
 
-    upstream_session = recorded_upstream_payloads[-1]["session"]
-    assert upstream_session["tool_choice"] == "auto"
+    upstream_session = recorded_upstream_payloads[-1]
     tool_names = {t["name"] for t in upstream_session["tools"]}
     for required_tool in {
         "get_salon_services",

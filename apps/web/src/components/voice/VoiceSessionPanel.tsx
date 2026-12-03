@@ -22,12 +22,12 @@ export interface VoiceSessionPanelProps {
 }
 
 const VOICE_PRESETS: readonly { id: RealtimeVoicePresetType; label: string }[] = [
-  { id: "alloy", label: "Alloy (Balanced)" },
-  { id: "shimmer", label: "Shimmer (Clear & Warm)" },
-  { id: "verse", label: "Verse (Expressive)" },
-  { id: "sage", label: "Sage (Calm)" },
-  { id: "coral", label: "Coral (Friendly)" },
-  { id: "ash", label: "Ash (Direct)" },
+  { id: "charon", label: "Charon (Warm Male — Default)" },
+  { id: "puck", label: "Puck (Upbeat Male)" },
+  { id: "fenrir", label: "Fenrir (Clear Male)" },
+  { id: "orus", label: "Orus (Calm Male)" },
+  { id: "aoede", label: "Aoede (Breezy)" },
+  { id: "kore", label: "Kore (Friendly)" },
 ];
 
 const LANGUAGE_OPTIONS: readonly { id: LanguageCodeType; label: string }[] = [
@@ -75,7 +75,7 @@ export function VoiceSessionPanel({
 }: VoiceSessionPanelProps) {
   const [snapshot, setSnapshot] = useState<VoiceClientSnapshot>(INITIAL_SNAPSHOT);
   const [selectedVoice, setSelectedVoice] =
-    useState<RealtimeVoicePresetType>("alloy");
+    useState<RealtimeVoicePresetType>("charon");
   const clientRef = useRef<SvarioWebRtcVoiceClient | null>(null);
 
   useEffect(() => {

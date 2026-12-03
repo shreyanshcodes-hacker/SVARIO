@@ -38,6 +38,11 @@ from app.agents.schemas import (
 )
 from app.core.auth import AuthenticatedUser
 from app.core.config import Settings, get_settings
+from app.core.gemini_client import (
+    GeminiClientService,
+    GeminiError,
+    get_gemini_client_service,
+)
 from app.core.state_protocols import PolicyRegistryProtocol, RateLimiterProtocol
 from app.modules.onboarding.schemas import OnboardingBundleResponse
 from app.modules.onboarding.service import OnboardingService, get_onboarding_service
@@ -58,57 +63,56 @@ from app.modules.voice.schemas import (
     VoiceSessionCapabilities,
     VoiceSessionCreateRequest,
     VoiceSessionCreateResponse,
+    VoiceSynthesizeRequest,
+    VoiceTranscribeResponse,
 )
+
+GEMINI_LIVE_WS_URL = (
+    "wss://generativelanguage.googleapis.com/ws/"
+    "google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained"
+)
+
+ALLOWED_STT_MIME_TYPES = {
+    "audio/wav",
+    "audio/x-wav",
+    "audio/wave",
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/webm",
+    "audio/ogg",
+    "audio/mp4",
+    "audio/x-m4a",
+    "audio/m4a",
+    "audio/flac",
+}
+MAX_STT_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MB
 
 RealtimeUpstreamCallable = Callable[
     [Settings, Dict[str, Any]], Coroutine[Any, Any, Dict[str, Any]]
 ]
 
 
-async def _default_openai_realtime_mint(
+async def _default_gemini_live_mint(
     settings: Settings, session_payload: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """Call OpenAI's official GA Realtime client_secrets endpoint to mint an ephemeral client token."""
-    api_key = (settings.openai_api_key or "").strip()
-    endpoint = f"{settings.effective_realtime_base_url}/realtime/client_secrets"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
+    """Mint a short-lived ephemeral Gemini Live API token via `google-genai`."""
+    gemini = GeminiClientService(settings=settings)
+    try:
+        token_value, expire_time = await gemini.create_ephemeral_live_token(
+            ttl_seconds=settings.gemini_live_session_ttl_seconds,
+        )
+    except GeminiError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=str(exc),
+        ) from exc
+    return {
+        "id": f"gem_{uuid4().hex[:16]}",
+        "client_secret": {
+            "value": token_value,
+            "expires_at": expire_time.isoformat(),
+        },
     }
-
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.post(endpoint, headers=headers, json=session_payload)
-    except httpx.HTTPError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Unable to reach upstream voice provider to initialize Realtime session.",
-        ) from exc
-
-    if response.status_code >= 400:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=(
-                f"Upstream voice provider rejected Realtime session initialization "
-                f"(status {response.status_code})."
-            ),
-        )
-
-    try:
-        data = response.json()
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Upstream voice provider returned an invalid JSON payload.",
-        ) from exc
-
-    if not isinstance(data, dict):
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Upstream voice provider returned an unexpected response structure.",
-        )
-
-    return data
 
 
 class TupleSecretResult:
@@ -147,7 +151,7 @@ def _extract_ephemeral_secret(
         )
 
     # Security assertion: never allow the permanent API key to be returned as the client secret
-    permanent_key = (settings.openai_api_key or "").strip()
+    permanent_key = (settings.gemini_api_key or "").strip()
     if permanent_key and ephemeral_value == permanent_key:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -155,7 +159,7 @@ def _extract_ephemeral_secret(
         )
 
     now = datetime.now(timezone.utc)
-    default_ttl = settings.openai_realtime_session_ttl_seconds
+    default_ttl = settings.gemini_live_session_ttl_seconds
     expires_at = now + timedelta(seconds=default_ttl)
 
     if isinstance(raw_expires_at, (int, float)) and raw_expires_at > 0:
@@ -192,7 +196,7 @@ def _extract_ephemeral_secret(
 
 
 class VoiceSessionService:
-    """Orchestrates Stage 3 & Stage 4 Realtime session creation, public tokens, and tool execution."""
+    """Orchestrates Stage 3 & Stage 4 Gemini Live session creation, STT/TTS, public tokens, and tool execution."""
 
     def __init__(
         self,
@@ -200,17 +204,20 @@ class VoiceSessionService:
         onboarding_service: OnboardingService,
         rate_limiter: RateLimiterProtocol,
         public_registry: PolicyRegistryProtocol,
-        upstream_mint: RealtimeUpstreamCallable = _default_openai_realtime_mint,
+        upstream_mint: RealtimeUpstreamCallable = _default_gemini_live_mint,
         orchestrator: Optional[AgentOrchestrator] = None,
+        gemini_client: Optional[GeminiClientService] = None,
     ) -> None:
         self._settings = settings
         self._onboarding_service = onboarding_service
         self._rate_limiter = rate_limiter
         self._public_registry = public_registry
         self._upstream_mint = upstream_mint
+        self._gemini_client = gemini_client or GeminiClientService(settings=settings)
         self._orchestrator = orchestrator or AgentOrchestrator(
             context_manager=ConversationContextManager(),
             rate_limiter=rate_limiter,
+            gemini_client=self._gemini_client,
         )
 
     async def mint_public_access_token(
@@ -339,13 +346,13 @@ class VoiceSessionService:
             max_requests_per_window=self._settings.voice_session_rate_limit_per_minute,
         )
 
-        # 3. Verify backend OpenAI Realtime API key configuration
-        if not self._settings.is_openai_configured:
+        # 3. Verify backend Gemini API key configuration
+        if not self._settings.is_gemini_configured:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
-                    "OpenAI Realtime voice service is not configured on the server. "
-                    "Configure OPENAI_API_KEY in apps/api/.env."
+                    "Google Gemini voice service is not configured on the server. "
+                    "Configure GEMINI_API_KEY in apps/api/.env."
                 ),
             )
 
@@ -354,45 +361,23 @@ class VoiceSessionService:
         industry_agent = get_industry_agent(bundle.organization.industry)
         tools = build_realtime_tool_definitions(allowed_tools=industry_agent.allowed_tools)
         resolved_voice = (
-            payload.voice_override.value
+            payload.voice_override.value.capitalize()
             if payload.voice_override is not None
-            else self._settings.openai_realtime_voice
+            else self._settings.gemini_tts_voice
         )
-        model = self._settings.openai_realtime_model
-        modalities = self._settings.realtime_modalities
+        model = self._settings.gemini_live_model
+        modalities = ["audio", "text"]
 
         upstream_payload: Dict[str, Any] = {
-            "expires_after": {
-                "anchor": "created_at",
-                "seconds": self._settings.openai_realtime_session_ttl_seconds,
-            },
-            "session": {
-                "type": "realtime",
-                "model": model,
-                "output_modalities": ["audio"],
-                "instructions": instructions,
-                "tools": tools,
-                "tool_choice": "auto",
-                "audio": {
-                    "input": {
-                        "transcription": None,
-                        "turn_detection": {
-                            "type": "server_vad",
-                            "threshold": 0.5,
-                            "prefix_padding_ms": 300,
-                            "silence_duration_ms": 500,
-                            "create_response": True,
-                            "interrupt_response": True,
-                        },
-                    },
-                    "output": {
-                        "voice": resolved_voice,
-                    },
-                },
-            },
+            "provider": "gemini",
+            "model": model,
+            "voice": resolved_voice,
+            "instructions": instructions,
+            "tools": tools,
+            "ttl_seconds": self._settings.gemini_live_session_ttl_seconds,
         }
 
-        # 5. Request short-lived ephemeral credential from OpenAI
+        # 5. Request short-lived ephemeral credential from Gemini Live API
         upstream_response = await self._upstream_mint(self._settings, upstream_payload)
         parsed = _extract_ephemeral_secret(upstream_response, self._settings)
 
@@ -421,19 +406,19 @@ class VoiceSessionService:
             and AgentToolName.CHECK_SALON_AVAILABILITY in allowed_tool_set
             and AgentToolName.CREATE_SALON_APPOINTMENT in allowed_tool_set
         )
-        base_url = self._settings.effective_realtime_base_url
-
         return VoiceSessionCreateResponse(
             session_id=parsed.session_id,
             organization_id=bundle.organization.id,
             business_id=bundle.business_id,
             industry=bundle.organization.industry,
             access_mode=payload.access_mode,
+            provider="gemini",
             model=model,
             voice=resolved_voice,
-            webrtc_url=f"{base_url}/realtime/calls",
-            webrtc_calls_url=f"{base_url}/realtime/calls",
-            data_channel_label="oai-events",
+            webrtc_url=GEMINI_LIVE_WS_URL,
+            webrtc_calls_url=GEMINI_LIVE_WS_URL,
+            websocket_url=GEMINI_LIVE_WS_URL,
+            data_channel_label="gemini-live",
             client_secret=parsed.secret,
             capabilities=VoiceSessionCapabilities(
                 modalities=modalities,
@@ -539,6 +524,110 @@ class VoiceSessionService:
             initial_language=bundle.languages.primary_language,
         )
 
+    async def transcribe_audio(
+        self,
+        *,
+        actor: Optional[AuthenticatedUser],
+        client_ip: str,
+        organization_id: UUID,
+        business_id: Optional[UUID],
+        access_mode: VoiceAccessMode,
+        public_access_token: Optional[str],
+        audio_bytes: bytes,
+        mime_type: str,
+        language_hint: Optional[str] = None,
+    ) -> VoiceTranscribeResponse:
+        """Transcribe uploaded customer audio using `gemini-3.5-transcribe`."""
+        auth_req = VoiceSessionCreateRequest(
+            organization_id=organization_id,
+            business_id=business_id,
+            access_mode=access_mode,
+            public_access_token=public_access_token,
+        )
+        bundle = await self._resolve_authorized_bundle(actor=actor, payload=auth_req)
+        rate_key = (
+            f"member:{actor.id}"
+            if actor is not None
+            else f"visitor:{client_ip}:{bundle.business_id}"
+        )
+        self._rate_limiter.check_and_record(
+            actor_key=rate_key,
+            max_requests_per_window=self._settings.voice_session_rate_limit_per_minute * 3,
+        )
+
+        normalized_mime = (mime_type or "").split(";")[0].strip().lower()
+        if normalized_mime not in ALLOWED_STT_MIME_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail=f"Unsupported audio format '{mime_type}'.",
+            )
+        if not audio_bytes or len(audio_bytes) > MAX_STT_AUDIO_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Audio payload must be non-empty and at most 10 MB.",
+            )
+
+        domain_terms = [bundle.profile.display_name] + [
+            svc.name for svc in getattr(bundle, "services", [])[:15] if getattr(svc, "name", None)
+        ]
+        try:
+            transcript = await self._gemini_client.transcribe_audio(
+                audio_bytes=audio_bytes,
+                mime_type=normalized_mime,
+                language_hint=language_hint or bundle.languages.primary_language.value,
+                domain_terms=domain_terms,
+                organization_id=bundle.organization.id,
+            )
+        except GeminiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        return VoiceTranscribeResponse(
+            transcript=transcript,
+            language=language_hint or bundle.languages.primary_language.value,
+            model=self._settings.gemini_stt_model,
+        )
+
+    async def synthesize_speech(
+        self,
+        *,
+        actor: Optional[AuthenticatedUser],
+        client_ip: str,
+        payload: VoiceSynthesizeRequest,
+    ) -> tuple[bytes, str, str]:
+        """Synthesize receptionist speech using `gemini-3.8-flash-lite-tts`."""
+        auth_req = VoiceSessionCreateRequest(
+            organization_id=payload.organization_id,
+            business_id=payload.business_id,
+            access_mode=payload.access_mode,
+            public_access_token=payload.public_access_token,
+        )
+        bundle = await self._resolve_authorized_bundle(actor=actor, payload=auth_req)
+        rate_key = (
+            f"member:{actor.id}"
+            if actor is not None
+            else f"visitor:{client_ip}:{bundle.business_id}"
+        )
+        self._rate_limiter.check_and_record(
+            actor_key=rate_key,
+            max_requests_per_window=self._settings.voice_session_rate_limit_per_minute * 3,
+        )
+
+        voice_name = (
+            payload.voice_override.value.capitalize()
+            if payload.voice_override is not None
+            else self._settings.gemini_tts_voice
+        )
+        try:
+            audio_bytes, mime_type = await self._gemini_client.synthesize_speech(
+                text=payload.text,
+                voice_name=voice_name,
+                organization_id=bundle.organization.id,
+            )
+        except GeminiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        return audio_bytes, mime_type, voice_name
+
 
 def get_voice_session_service(
     settings: Settings = Depends(get_settings),
@@ -546,6 +635,7 @@ def get_voice_session_service(
     rate_limiter: RateLimiterProtocol = Depends(get_voice_rate_limiter),
     public_registry: PolicyRegistryProtocol = Depends(get_public_voice_policy_registry),
     orchestrator: AgentOrchestrator = Depends(get_agent_orchestrator),
+    gemini_client: GeminiClientService = Depends(get_gemini_client_service),
 ) -> VoiceSessionService:
     """FastAPI dependency returning a configured VoiceSessionService."""
     return VoiceSessionService(
@@ -554,4 +644,5 @@ def get_voice_session_service(
         rate_limiter=rate_limiter,
         public_registry=public_registry,
         orchestrator=orchestrator,
+        gemini_client=gemini_client,
     )

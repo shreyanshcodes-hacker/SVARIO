@@ -14,5 +14,5 @@ VOICE_SUBSYSTEM_BOUNDARY = SharedSubsystemBoundary(
         "Manages low-latency bidirectional audio streams, barge-in handling, "
         "and session lifecycle across all industry voice agents."
     ),
-    planned_provider="OpenAI Realtime API",
+    planned_provider="Google Gemini Live, Transcribe & TTS",
 )

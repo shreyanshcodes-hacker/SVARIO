@@ -67,7 +67,7 @@ export const SHARED_PLATFORM_SUBSYSTEMS: readonly SharedSubsystemItem[] = [
   {
     id: "voice",
     name: "Shared Voice Runtime",
-    plannedStack: "OpenAI Realtime API (Planned)",
+    plannedStack: "Google Gemini Live & Transcribe/TTS",
     description:
       "Low-latency bidirectional audio streaming, turn detection, and interruption handling shared across all verticals.",
   },
