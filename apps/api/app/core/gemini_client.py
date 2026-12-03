@@ -463,13 +463,46 @@ class GeminiClientService:
         *,
         ttl_seconds: Optional[int] = None,
         organization_id: Optional[UUID] = None,
+        model: Optional[str] = None,
+        system_instruction: Optional[str] = None,
+        tools: Optional[List[types.Tool]] = None,
+        voice_name: Optional[str] = None,
     ) -> Tuple[str, datetime]:
         """Mint a short-lived ephemeral token for Gemini Live API (`v1alpha`)."""
         ttl = ttl_seconds or self._settings.gemini_live_session_ttl_seconds
         now = datetime.now(timezone.utc)
         expire_time = now + timedelta(seconds=ttl)
+        resolved_model = model or self._settings.gemini_live_model
+        model_path = (
+            resolved_model
+            if resolved_model.startswith("models/")
+            else f"models/{resolved_model}"
+        )
         client = self._get_client(api_version="v1alpha")
         started = time.perf_counter()
+
+        live_constraints: Optional[types.LiveConnectConstraints] = None
+        if system_instruction or tools or voice_name:
+            live_cfg_kwargs: Dict[str, Any] = {
+                "response_modalities": [types.Modality.AUDIO],
+            }
+            if system_instruction:
+                live_cfg_kwargs["system_instruction"] = system_instruction
+            if tools:
+                live_cfg_kwargs["tools"] = tools
+            if voice_name:
+                live_cfg_kwargs["speech_config"] = types.SpeechConfig(
+                    voice_config=types.VoiceConfig(
+                        prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                            voice_name=voice_name
+                        )
+                    )
+                )
+            live_constraints = types.LiveConnectConstraints(
+                model=model_path,
+                config=types.LiveConnectConfig(**live_cfg_kwargs),
+            )
+
         try:
             token_obj = await asyncio.wait_for(
                 asyncio.to_thread(
@@ -477,6 +510,7 @@ class GeminiClientService:
                     config=types.CreateAuthTokenConfig(
                         uses=1,
                         expire_time=expire_time,
+                        live_connect_constraints=live_constraints,
                     ),
                 ),
                 timeout=self._settings.gemini_request_timeout_seconds,

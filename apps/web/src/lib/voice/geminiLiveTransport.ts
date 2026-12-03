@@ -37,7 +37,8 @@ function base64ToInt16(base64: string): Int16Array {
 
 export class GeminiLiveTransport {
   private ws: WebSocket | null = null;
-  private audioCtx: AudioContext | null = null;
+  private captureCtx: AudioContext | null = null;
+  private playbackCtx: AudioContext | null = null;
   private processor: ScriptProcessorNode | null = null;
   private nextPlayTime = 0;
   private activeSources: AudioBufferSourceNode[] = [];
@@ -88,6 +89,10 @@ export class GeminiLiveTransport {
 
         if (msg.setupComplete) {
           callbacks.onListening();
+          // Trigger natural receptionist greeting on call connect, matching previous Realtime behavior
+          this.sendTextTurn(
+            "The caller has just connected. Greet them warmly using your configured business greeting and ask how you can help them today."
+          );
           return;
         }
 
@@ -151,10 +156,14 @@ export class GeminiLiveTransport {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx({ sampleRate: 16000 });
-    this.audioCtx = ctx;
+    this.captureCtx = ctx;
+    this.playbackCtx = new AudioCtx({ sampleRate: 24000 });
     const source = ctx.createMediaStreamSource(stream);
     const processor = ctx.createScriptProcessor(4096, 1, 1);
     this.processor = processor;
+    // Route through a zero-gain node so onaudioprocess fires without echoing mic audio to speakers
+    const silentSink = ctx.createGain();
+    silentSink.gain.value = 0;
 
     processor.onaudioprocess = (e: AudioProcessingEvent) => {
       if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
@@ -179,22 +188,27 @@ export class GeminiLiveTransport {
     };
 
     source.connect(processor);
-    processor.connect(ctx.destination);
+    processor.connect(silentSink);
+    silentSink.connect(ctx.destination);
   }
 
   private enqueuePcm24k(base64: string): void {
-    if (!this.audioCtx) return;
+    const ctx = this.playbackCtx;
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      void ctx.resume();
+    }
     const pcm16 = base64ToInt16(base64);
     const float32 = new Float32Array(pcm16.length);
     for (let i = 0; i < pcm16.length; i += 1) {
       float32[i] = pcm16[i] / 32768;
     }
-    const buffer = this.audioCtx.createBuffer(1, float32.length, 24000);
+    const buffer = ctx.createBuffer(1, float32.length, 24000);
     buffer.copyToChannel(float32, 0);
-    const src = this.audioCtx.createBufferSource();
+    const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.connect(this.audioCtx.destination);
-    const now = this.audioCtx.currentTime;
+    src.connect(ctx.destination);
+    const now = ctx.currentTime;
     const startAt = Math.max(now, this.nextPlayTime);
     src.start(startAt);
     this.nextPlayTime = startAt + buffer.duration;
@@ -239,13 +253,21 @@ export class GeminiLiveTransport {
       }
       this.processor = null;
     }
-    if (this.audioCtx) {
+    if (this.captureCtx) {
       try {
-        void this.audioCtx.close();
+        void this.captureCtx.close();
       } catch {
         // ignore
       }
-      this.audioCtx = null;
+      this.captureCtx = null;
+    }
+    if (this.playbackCtx) {
+      try {
+        void this.playbackCtx.close();
+      } catch {
+        // ignore
+      }
+      this.playbackCtx = null;
     }
     if (this.ws) {
       try {

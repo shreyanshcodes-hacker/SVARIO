@@ -24,6 +24,7 @@ from fastapi import Depends, HTTPException, status
 from app.agents.context import ConversationContextManager
 from app.agents.industries import get_industry_agent
 from app.agents.instructions import (
+    build_gemini_tool_declarations,
     build_realtime_tool_definitions,
     build_stage4_agent_instructions,
 )
@@ -100,6 +101,10 @@ async def _default_gemini_live_mint(
     try:
         token_value, expire_time = await gemini.create_ephemeral_live_token(
             ttl_seconds=settings.gemini_live_session_ttl_seconds,
+            model=session_payload.get("model"),
+            system_instruction=session_payload.get("instructions"),
+            tools=session_payload.get("gemini_tools"),
+            voice_name=session_payload.get("voice"),
         )
     except GeminiError as exc:
         raise HTTPException(
@@ -360,6 +365,7 @@ class VoiceSessionService:
         instructions = build_stage4_agent_instructions(bundle)
         industry_agent = get_industry_agent(bundle.organization.industry)
         tools = build_realtime_tool_definitions(allowed_tools=industry_agent.allowed_tools)
+        gemini_tools = build_gemini_tool_declarations(allowed_tools=industry_agent.allowed_tools)
         resolved_voice = (
             payload.voice_override.value.capitalize()
             if payload.voice_override is not None
@@ -374,6 +380,7 @@ class VoiceSessionService:
             "voice": resolved_voice,
             "instructions": instructions,
             "tools": tools,
+            "gemini_tools": gemini_tools,
             "ttl_seconds": self._settings.gemini_live_session_ttl_seconds,
         }
 
