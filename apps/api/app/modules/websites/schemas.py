@@ -378,10 +378,12 @@ class PublicWebsiteVoiceSessionResponse(BaseModel):
     session_id: str
     slug: str
     visitor_session_token: str
+    provider: str = "gemini"
     model: str
     voice: str
     webrtc_url: str
     webrtc_calls_url: str
+    websocket_url: Optional[str] = None
     data_channel_label: str = "gemini-live"
     client_secret: Dict[str, Any]
     capabilities: Dict[str, Any]

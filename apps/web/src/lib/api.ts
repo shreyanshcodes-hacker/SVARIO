@@ -1252,10 +1252,12 @@ export interface PublicWebsiteVoiceSessionData {
   session_id: string;
   slug: string;
   visitor_session_token: string;
+  provider?: string;
   model: string;
   voice: string;
   webrtc_url: string;
   webrtc_calls_url: string;
+  websocket_url?: string | null;
   data_channel_label: string;
   client_secret: {
     value: string;
